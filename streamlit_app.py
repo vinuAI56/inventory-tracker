@@ -1,290 +1,330 @@
-from collections import defaultdict
-from pathlib import Path
-import sqlite3
+"""
+Diabetes Prediction Web Application
+
+A Streamlit app that predicts the likelihood of diabetes based on medical diagnostic measurements.
+Uses a trained Random Forest Classifier on the Pima Indians Diabetes Dataset.
+"""
 
 import streamlit as st
-import altair as alt
 import pandas as pd
+import numpy as np
+import joblib
+import os
+import matplotlib.pyplot as plt
+import seaborn as sns
+from pathlib import Path
 
-
-# Set the title and favicon that appear in the Browser's tab bar.
+# Set page configuration
 st.set_page_config(
-    page_title="Inventory tracker",
-    page_icon=":shopping_bags:",  # This is an emoji shortcode. Could be a URL too.
+    page_title="Diabetes Prediction App",
+    page_icon="🏥",
+    layout="wide",
+    initial_sidebar_state="expanded"
 )
 
+# Custom CSS for better styling
+st.markdown("""
+    <style>
+    .main-header {
+        font-size: 3rem;
+        color: #1f77b4;
+        text-align: center;
+        margin-bottom: 2rem;
+    }
+    .prediction-box {
+        padding: 2rem;
+        border-radius: 10px;
+        margin: 1rem 0;
+    }
+    .positive {
+        background-color: #ffebee;
+        border-left: 5px solid #f44336;
+    }
+    .negative {
+        background-color: #e8f5e9;
+        border-left: 5px solid #4caf50;
+    }
+    .info-box {
+        background-color: #e3f2fd;
+        padding: 1rem;
+        border-radius: 5px;
+        margin: 1rem 0;
+    }
+    </style>
+""", unsafe_allow_html=True)
 
-# -----------------------------------------------------------------------------
-# Declare some useful functions.
-
-
-def connect_db():
-    """Connects to the sqlite database."""
-
-    DB_FILENAME = Path(__file__).parent / "inventory.db"
-    db_already_exists = DB_FILENAME.exists()
-
-    conn = sqlite3.connect(DB_FILENAME)
-    db_was_just_created = not db_already_exists
-
-    return conn, db_was_just_created
-
-
-def initialize_data(conn):
-    """Initializes the inventory table with some data."""
-    cursor = conn.cursor()
-
-    cursor.execute(
-        """
-        CREATE TABLE IF NOT EXISTS inventory (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            item_name TEXT,
-            price REAL,
-            units_sold INTEGER,
-            units_left INTEGER,
-            cost_price REAL,
-            reorder_point INTEGER,
-            description TEXT
-        )
-        """
-    )
-
-    cursor.execute(
-        """
-        INSERT INTO inventory
-            (item_name, price, units_sold, units_left, cost_price, reorder_point, description)
-        VALUES
-            -- Beverages
-            ('Bottled Water (500ml)', 1.50, 115, 15, 0.80, 16, 'Hydrating bottled water'),
-            ('Soda (355ml)', 2.00, 93, 8, 1.20, 10, 'Carbonated soft drink'),
-            ('Energy Drink (250ml)', 2.50, 12, 18, 1.50, 8, 'High-caffeine energy drink'),
-            ('Coffee (hot, large)', 2.75, 11, 14, 1.80, 5, 'Freshly brewed hot coffee'),
-            ('Juice (200ml)', 2.25, 11, 9, 1.30, 5, 'Fruit juice blend'),
-
-            -- Snacks
-            ('Potato Chips (small)', 2.00, 34, 16, 1.00, 10, 'Salted and crispy potato chips'),
-            ('Candy Bar', 1.50, 6, 19, 0.80, 15, 'Chocolate and candy bar'),
-            ('Granola Bar', 2.25, 3, 12, 1.30, 8, 'Healthy and nutritious granola bar'),
-            ('Cookies (pack of 6)', 2.50, 8, 8, 1.50, 5, 'Soft and chewy cookies'),
-            ('Fruit Snack Pack', 1.75, 5, 10, 1.00, 8, 'Assortment of dried fruits and nuts'),
-
-            -- Personal Care
-            ('Toothpaste', 3.50, 1, 9, 2.00, 5, 'Minty toothpaste for oral hygiene'),
-            ('Hand Sanitizer (small)', 2.00, 2, 13, 1.20, 8, 'Small sanitizer bottle for on-the-go'),
-            ('Pain Relievers (pack)', 5.00, 1, 5, 3.00, 3, 'Over-the-counter pain relief medication'),
-            ('Bandages (box)', 3.00, 0, 10, 2.00, 5, 'Box of adhesive bandages for minor cuts'),
-            ('Sunscreen (small)', 5.50, 6, 5, 3.50, 3, 'Small bottle of sunscreen for sun protection'),
-
-            -- Household
-            ('Batteries (AA, pack of 4)', 4.00, 1, 5, 2.50, 3, 'Pack of 4 AA batteries'),
-            ('Light Bulbs (LED, 2-pack)', 6.00, 3, 3, 4.00, 2, 'Energy-efficient LED light bulbs'),
-            ('Trash Bags (small, 10-pack)', 3.00, 5, 10, 2.00, 5, 'Small trash bags for everyday use'),
-            ('Paper Towels (single roll)', 2.50, 3, 8, 1.50, 5, 'Single roll of paper towels'),
-            ('Multi-Surface Cleaner', 4.50, 2, 5, 3.00, 3, 'All-purpose cleaning spray'),
-
-            -- Others
-            ('Lottery Tickets', 2.00, 17, 20, 1.50, 10, 'Assorted lottery tickets'),
-            ('Newspaper', 1.50, 22, 20, 1.00, 5, 'Daily newspaper')
-        """
-    )
-    conn.commit()
-
-
-def load_data(conn):
-    """Loads the inventory data from the database."""
-    cursor = conn.cursor()
-
+# Load the trained model
+@st.cache_resource
+def load_model():
+    """Load the trained diabetes prediction model."""
+    model_path = Path(__file__).parent / "diabetes_model.pkl"
+    
+    if not model_path.exists():
+        return None
+    
     try:
-        cursor.execute("SELECT * FROM inventory")
-        data = cursor.fetchall()
-    except:
+        model = joblib.load(model_path)
+        return model
+    except Exception as e:
+        st.error(f"Error loading model: {e}")
         return None
 
-    df = pd.DataFrame(
-        data,
-        columns=[
-            "id",
-            "item_name",
-            "price",
-            "units_sold",
-            "units_left",
-            "cost_price",
-            "reorder_point",
-            "description",
-        ],
-    )
-
-    return df
-
-
-def update_data(conn, df, changes):
-    """Updates the inventory data in the database."""
-    cursor = conn.cursor()
-
-    if changes["edited_rows"]:
-        deltas = st.session_state.inventory_table["edited_rows"]
-        rows = []
-
-        for i, delta in deltas.items():
-            row_dict = df.iloc[i].to_dict()
-            row_dict.update(delta)
-            rows.append(row_dict)
-
-        cursor.executemany(
-            """
-            UPDATE inventory
-            SET
-                item_name = :item_name,
-                price = :price,
-                units_sold = :units_sold,
-                units_left = :units_left,
-                cost_price = :cost_price,
-                reorder_point = :reorder_point,
-                description = :description
-            WHERE id = :id
-            """,
-            rows,
-        )
-
-    if changes["added_rows"]:
-        cursor.executemany(
-            """
-            INSERT INTO inventory
-                (id, item_name, price, units_sold, units_left, cost_price, reorder_point, description)
-            VALUES
-                (:id, :item_name, :price, :units_sold, :units_left, :cost_price, :reorder_point, :description)
-            """,
-            (defaultdict(lambda: None, row) for row in changes["added_rows"]),
-        )
-
-    if changes["deleted_rows"]:
-        cursor.executemany(
-            "DELETE FROM inventory WHERE id = :id",
-            ({"id": int(df.loc[i, "id"])} for i in changes["deleted_rows"]),
-        )
-
-    conn.commit()
-
-
-# -----------------------------------------------------------------------------
-# Draw the actual page, starting with the inventory table.
-
-# Set the title that appears at the top of the page.
-"""
-# :shopping_bags: Inventory tracker
-
-**Welcome to Alice's Corner Store's intentory tracker!**
-This page reads and writes directly from/to our inventory database.
-"""
-
-st.info(
-    """
-    Use the table below to add, remove, and edit items.
-    And don't forget to commit your changes when you're done.
-    """
-)
-
-# Connect to database and create table if needed
-conn, db_was_just_created = connect_db()
-
-# Initialize data.
-if db_was_just_created:
-    initialize_data(conn)
-    st.toast("Database initialized with some sample data.")
-
-# Load data from database
-df = load_data(conn)
-
-# Display data with editable table
-edited_df = st.data_editor(
-    df,
-    disabled=["id"],  # Don't allow editing the 'id' column.
-    num_rows="dynamic",  # Allow appending/deleting rows.
-    column_config={
-        # Show dollar sign before price columns.
-        "price": st.column_config.NumberColumn(format="$%.2f"),
-        "cost_price": st.column_config.NumberColumn(format="$%.2f"),
+# Feature information
+FEATURE_INFO = {
+    'Pregnancies': {
+        'description': 'Number of times pregnant',
+        'range': (0, 17),
+        'default': 1
     },
-    key="inventory_table",
-)
+    'Glucose': {
+        'description': 'Plasma glucose concentration (mg/dL) - 2 hours in an oral glucose tolerance test',
+        'range': (0, 200),
+        'default': 120
+    },
+    'BloodPressure': {
+        'description': 'Diastolic blood pressure (mm Hg)',
+        'range': (0, 122),
+        'default': 70
+    },
+    'SkinThickness': {
+        'description': 'Triceps skin fold thickness (mm)',
+        'range': (0, 99),
+        'default': 20
+    },
+    'Insulin': {
+        'description': '2-Hour serum insulin (mu U/ml)',
+        'range': (0, 846),
+        'default': 80
+    },
+    'BMI': {
+        'description': 'Body mass index (weight in kg/(height in m)^2)',
+        'range': (0.0, 67.0),
+        'default': 25.0
+    },
+    'DiabetesPedigreeFunction': {
+        'description': 'Diabetes pedigree function (genetic influence)',
+        'range': (0.0, 2.5),
+        'default': 0.5
+    },
+    'Age': {
+        'description': 'Age in years',
+        'range': (21, 81),
+        'default': 30
+    }
+}
 
-has_uncommitted_changes = any(len(v) for v in st.session_state.inventory_table.values())
+def main():
+    """Main application function."""
+    
+    # Header
+    st.markdown('<h1 class="main-header">🏥 Diabetes Prediction App</h1>', unsafe_allow_html=True)
+    
+    st.markdown("""
+    <div class="info-box">
+    <b>Welcome!</b> This application uses machine learning to predict the likelihood of diabetes 
+    based on diagnostic measurements. Enter your medical information in the sidebar to get a prediction.
+    </div>
+    """, unsafe_allow_html=True)
+    
+    # Load model
+    model = load_model()
+    
+    if model is None:
+        st.error("⚠️ Model not found! Please train the model first by running: `python train_model.py`")
+        st.info("After training the model, refresh this page.")
+        
+        # Show instructions
+        with st.expander("📖 How to train the model"):
+            st.code("""
+# Step 1: Install dependencies
+pip install -r requirements.txt
 
-st.button(
-    "Commit changes",
-    type="primary",
-    disabled=not has_uncommitted_changes,
-    # Update data in database
-    on_click=update_data,
-    args=(conn, df, st.session_state.inventory_table),
-)
+# Step 2: Train the model
+python train_model.py
 
+# Step 3: Run the app
+streamlit run streamlit_app.py
+            """, language="bash")
+        return
+    
+    # Sidebar for user input
+    st.sidebar.header("📋 Patient Information")
+    st.sidebar.markdown("Enter the patient's medical measurements below:")
+    
+    # Collect user input
+    user_input = {}
+    
+    for feature, info in FEATURE_INFO.items():
+        st.sidebar.subheader(feature)
+        
+        if isinstance(info['default'], float):
+            user_input[feature] = st.sidebar.slider(
+                info['description'],
+                min_value=float(info['range'][0]),
+                max_value=float(info['range'][1]),
+                value=float(info['default']),
+                step=0.1
+            )
+        else:
+            user_input[feature] = st.sidebar.slider(
+                info['description'],
+                min_value=int(info['range'][0]),
+                max_value=int(info['range'][1]),
+                value=int(info['default'])
+            )
+    
+    # Create prediction button
+    st.sidebar.markdown("---")
+    predict_button = st.sidebar.button("🔍 Predict Diabetes Risk", type="primary", use_container_width=True)
+    
+    # Main content area
+    col1, col2 = st.columns([2, 1])
+    
+    with col1:
+        st.subheader("📊 Input Summary")
+        
+        # Display input as a dataframe
+        input_df = pd.DataFrame([user_input])
+        st.dataframe(input_df, use_container_width=True)
+        
+        # Make prediction
+        if predict_button:
+            with st.spinner("Analyzing data..."):
+                # Prepare input for prediction
+                input_array = np.array(list(user_input.values())).reshape(1, -1)
+                
+                # Get prediction and probability
+                prediction = model.predict(input_array)[0]
+                probability = model.predict_proba(input_array)[0]
+                
+                # Display results
+                st.markdown("---")
+                st.subheader("🎯 Prediction Results")
+                
+                if prediction == 1:
+                    st.markdown(f"""
+                    <div class="prediction-box positive">
+                        <h2>⚠️ High Risk of Diabetes</h2>
+                        <p style="font-size: 1.2rem;">
+                            The model predicts a <b>HIGH RISK</b> of diabetes based on the provided measurements.
+                        </p>
+                        <p style="font-size: 1.5rem; margin-top: 1rem;">
+                            <b>Confidence: {probability[1]*100:.1f}%</b>
+                        </p>
+                    </div>
+                    """, unsafe_allow_html=True)
+                    
+                    st.warning("⚠️ **Important:** This is a prediction tool and should not replace professional medical advice. Please consult with a healthcare provider for proper diagnosis and treatment.")
+                else:
+                    st.markdown(f"""
+                    <div class="prediction-box negative">
+                        <h2>✅ Low Risk of Diabetes</h2>
+                        <p style="font-size: 1.2rem;">
+                            The model predicts a <b>LOW RISK</b> of diabetes based on the provided measurements.
+                        </p>
+                        <p style="font-size: 1.5rem; margin-top: 1rem;">
+                            <b>Confidence: {probability[0]*100:.1f}%</b>
+                        </p>
+                    </div>
+                    """, unsafe_allow_html=True)
+                    
+                    st.info("ℹ️ While the risk appears low, maintaining a healthy lifestyle is important for diabetes prevention.")
+                
+                # Probability chart
+                st.markdown("---")
+                st.subheader("📈 Prediction Probability")
+                
+                prob_df = pd.DataFrame({
+                    'Outcome': ['No Diabetes', 'Diabetes'],
+                    'Probability': [probability[0] * 100, probability[1] * 100]
+                })
+                
+                fig, ax = plt.subplots(figsize=(10, 4))
+                colors = ['#4caf50', '#f44336']
+                bars = ax.barh(prob_df['Outcome'], prob_df['Probability'], color=colors)
+                ax.set_xlabel('Probability (%)', fontsize=12)
+                ax.set_xlim(0, 100)
+                ax.set_title('Prediction Confidence', fontsize=14, fontweight='bold')
+                
+                # Add percentage labels on bars
+                for i, bar in enumerate(bars):
+                    width = bar.get_width()
+                    ax.text(width + 2, bar.get_y() + bar.get_height()/2, 
+                           f'{width:.1f}%', 
+                           ha='left', va='center', fontsize=12, fontweight='bold')
+                
+                plt.tight_layout()
+                st.pyplot(fig)
+    
+    with col2:
+        st.subheader("ℹ️ About the Model")
+        
+        st.markdown("""
+        **Model Type:** Random Forest Classifier
+        
+        **Dataset:** Pima Indians Diabetes Database
+        
+        **Features Used:**
+        - Pregnancies
+        - Glucose Level
+        - Blood Pressure
+        - Skin Thickness
+        - Insulin Level
+        - BMI
+        - Diabetes Pedigree Function
+        - Age
+        
+        **Note:** This model is trained on the Pima Indians Diabetes Dataset and may not generalize to all populations.
+        """)
+        
+        with st.expander("📚 Understanding the Features"):
+            st.markdown("""
+            **Glucose:** Higher glucose levels indicate potential diabetes. Normal fasting glucose is 70-100 mg/dL.
+            
+            **BMI:** Body Mass Index. Values over 25 indicate overweight, over 30 indicate obesity.
+            
+            **Blood Pressure:** Normal diastolic pressure is around 60-80 mm Hg.
+            
+            **Diabetes Pedigree Function:** Represents genetic influence. Higher values indicate stronger family history.
+            
+            **Insulin:** Measures insulin levels. Abnormal levels may indicate insulin resistance.
+            """)
+    
+    # Additional information section
+    st.markdown("---")
+    st.subheader("📖 About This Application")
+    
+    col3, col4, col5 = st.columns(3)
+    
+    with col3:
+        st.markdown("""
+        **🎯 Purpose**
+        
+        This app demonstrates machine learning for healthcare predictions. It uses historical medical data to identify patterns associated with diabetes.
+        """)
+    
+    with col4:
+        st.markdown("""
+        **⚠️ Disclaimer**
+        
+        This tool is for educational purposes only. Always consult healthcare professionals for medical advice and diagnosis.
+        """)
+    
+    with col5:
+        st.markdown("""
+        **🔬 Technology**
+        
+        Built with Streamlit, scikit-learn, and trained on the Pima Indians Diabetes Dataset from Kaggle.
+        """)
+    
+    # Footer
+    st.markdown("---")
+    st.markdown("""
+    <div style="text-align: center; color: #666; padding: 2rem;">
+        <p>Made with ❤️ using Streamlit | Data Science & Machine Learning</p>
+        <p style="font-size: 0.8rem;">For educational purposes only - Not for medical diagnosis</p>
+    </div>
+    """, unsafe_allow_html=True)
 
-# -----------------------------------------------------------------------------
-# Now some cool charts
-
-# Add some space
-""
-""
-""
-
-st.subheader("Units left", divider="red")
-
-need_to_reorder = df[df["units_left"] < df["reorder_point"]].loc[:, "item_name"]
-
-if len(need_to_reorder) > 0:
-    items = "\n".join(f"* {name}" for name in need_to_reorder)
-
-    st.error(f"We're running dangerously low on the items below:\n {items}")
-
-""
-""
-
-st.altair_chart(
-    # Layer 1: Bar chart.
-    alt.Chart(df)
-    .mark_bar(
-        orient="horizontal",
-    )
-    .encode(
-        x="units_left",
-        y="item_name",
-    )
-    # Layer 2: Chart showing the reorder point.
-    + alt.Chart(df)
-    .mark_point(
-        shape="diamond",
-        filled=True,
-        size=50,
-        color="salmon",
-        opacity=1,
-    )
-    .encode(
-        x="reorder_point",
-        y="item_name",
-    ),
-    use_container_width=True,
-)
-
-st.caption("NOTE: The :diamonds: location shows the reorder point.")
-
-""
-""
-""
-
-# -----------------------------------------------------------------------------
-
-st.subheader("Best sellers", divider="orange")
-
-""
-""
-
-st.altair_chart(
-    alt.Chart(df)
-    .mark_bar(orient="horizontal")
-    .encode(
-        x="units_sold",
-        y=alt.Y("item_name").sort("-x"),
-    ),
-    use_container_width=True,
-)
+if __name__ == "__main__":
+    main()
